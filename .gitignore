@@ -1,0 +1,13 @@
+# Článek (není součástí technického repozitáře)
+clanek/
+fotky/
+
+# Proprietární instalátor Airtame – NEpublikovat (viz app/README.md)
+app/*.deb
+
+# Lokální konfigurace s osobními údaji (IP donglu apod.)
+provoz/.env.local
+
+# Smetí
+__pycache__/
+*.pyc
