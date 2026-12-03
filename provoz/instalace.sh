@@ -23,5 +23,8 @@ if [ -f "$AMOD" ]; then
   echo "Audio modul vypnut: $AMOD.disabled"
 fi
 
+# Přidat "Airtame projektor" do nabídky aplikací (ikona dvě vlnky, spouští tray)
+bash "$(dirname "$0")/nainstaluj-menu.sh" || true
+
 echo "Hotovo. Airtame 4.2.0 je v $DEST"
-echo "Spouštěj přes:  provoz/airtame-projektor.sh"
+echo "Spouštěj přes nabídku aplikací ('Airtame projektor') nebo:  provoz/airtame-projektor.sh"

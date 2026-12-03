@@ -99,19 +99,25 @@ class Tray:
 
     def _build_menu(self):
         m = self.menu
+        # Stav se ukazuje v bublině u ikony (setToolTip), ne jako řádek v menu –
+        # menu je tak kratší a na Waylandu se nic neořízne za panelem.
         self.act_status = QAction("Stav: neaktivní"); self.act_status.setEnabled(False)
-        m.addAction(self.act_status); m.addSeparator()
         self.act_share = QAction("📺  Sdílet / změnit zdroj…"); self.act_share.triggered.connect(self.share)
-        m.addAction(self.act_share); m.addSeparator()
+        m.addAction(self.act_share)
         self.act_delay = QAction("🎚  Zpoždění videa…")
         self.act_delay.triggered.connect(self.open_buffer_dialog)
         m.addAction(self.act_delay)
         self.act_audio = QAction("Zvuk do projektoru", checkable=True)
         self.act_audio.setChecked(self.audio); self.act_audio.triggered.connect(self.toggle_audio)
         m.addAction(self.act_audio); m.addSeparator()
-        self.act_stop = QAction("⏹  Vypnout sdílení"); self.act_stop.triggered.connect(self.stop_all)
-        m.addAction(self.act_stop); m.addSeparator()
-        q = QAction("Konec"); q.triggered.connect(self.quit); m.addAction(q)
+        self.act_stop = QAction("⏸  Zastavit sdílení (Airtame nechat běžet)")
+        self.act_stop.triggered.connect(self.stop_sharing)
+        m.addAction(self.act_stop)
+        # POZOR: musí být self.act_quit, ne lokální proměnná – jinak ji GC uklidí
+        # a položka z menu zmizí (to byla příčina „chybějícího" vypnutí).
+        self.act_quit = QAction("⏻  Vypnout Airtame")
+        self.act_quit.triggered.connect(self.quit)
+        m.addAction(self.act_quit)
 
     def on_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -261,14 +267,26 @@ class Tray:
             self.starting = False
 
     # ---- stop / konec ----
+    def stop_sharing(self):
+        # jen zastavit zrcadlení; Airtame zůstane připojený (lze rychle zase Sdílet)
+        self.sharing_intended = False
+        self._kill_mirror()
+        self.act_status.setText("Stav: sdílení zastaveno (Airtame běží)")
+        self.tray.showMessage("Airtame", "Sdílení zastaveno. Airtame zůstává připojený.",
+                              self.icon, 4000)
+
     def stop_all(self):
+        # vypnout celý řetězec: zrcadlení + Airtame appka + Xvfb
         self.sharing_intended = False
         self._kill_mirror()
         sh(["bash", os.path.join(HERE, "stop.sh")], timeout=30)
         self.act_status.setText("Stav: vypnuto")
 
     def quit(self):
-        self.stop_all(); self.tray.hide(); self.app.quit()
+        self.stop_all()
+        self.tray.setVisible(False)
+        self.tray.hide()
+        self.app.quit()
 
     # ---- stav ----
     def refresh(self):
