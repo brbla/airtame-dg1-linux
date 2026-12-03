@@ -1,20 +1,86 @@
 #!/usr/bin/env python3
 """
-Tray ikona (PyQt6) pro ovládání streamování na Airtame DG1.
-Ikona = dvě vlnky (~) nad sebou, jako logo Airtame.
+Tray icon (PyQt6) to control streaming to an Airtame DG1.
+Icon = two stacked tildes (~), like the Airtame logo.
 
-Funkce:
-  • Sdílet / změnit zdroj…   – zapne backend a spustí zrcadlení (dialog: okno/obrazovka)
-  • Režim: Rychlá odezva / Plynulé video (buffer 5 s)
-  • Zvuk do projektoru (on/off) – zapne/vypne audio modul Airtame (s pojistkou proti pádu)
-  • Hlídač streamu – když spojení s donglem spadne (zombie), sám reconnectne
-  • Vypnout sdílení / Konec
+Language: auto by system locale (LC_ALL/LC_MESSAGES/LANG). Czech for cs*, English otherwise.
+Jazyk: automaticky podle locale systému. Čeština pro cs*, jinak angličtina.
+
+Features / Funkce:
+  • Share / change source   – start backend and mirroring (dialog: window/screen)
+  • Video delay slider       – smooth playback / sync with Sonos audio
+  • Audio to projector (on/off) – toggles Airtame audio module (with crash guard)
+  • Stream watchdog          – auto-reconnect when the dongle link drops (zombie)
+  • Stop sharing / Turn off
 """
-import os, sys, signal, subprocess, threading, time
+import os, sys, signal, subprocess, threading, time, locale
 from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QSlider, QWidget,
                              QVBoxLayout, QLabel, QWidgetAction)
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPainterPath, QAction
 from PyQt6.QtCore import Qt, QTimer, QPointF
+
+# ---- localization / lokalizace ----
+def _detect_lang():
+    v = os.environ.get("AIRTAME_LANG", "")
+    if not v:
+        for env in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            v = os.environ.get(env, "")
+            if v:
+                break
+    if not v:
+        try:
+            v = locale.getlocale()[0] or ""
+        except Exception:
+            v = ""
+    return "cs" if v.lower().startswith("cs") else "en"
+
+LANG = _detect_lang()
+
+TR = {
+    "menu_share":   {"cs": "📺  Sdílet / změnit zdroj…",            "en": "📺  Share / change source…"},
+    "menu_delay":   {"cs": "🎚  Zpoždění videa… ({v:.1f} s)",       "en": "🎚  Video delay… ({v:.1f} s)"},
+    "menu_audio":   {"cs": "Zvuk do projektoru",                    "en": "Audio to projector"},
+    "menu_stop":    {"cs": "⏸  Zastavit sdílení (Airtame nechat běžet)", "en": "⏸  Stop sharing (keep Airtame running)"},
+    "menu_quit":    {"cs": "⏻  Vypnout Airtame",                    "en": "⏻  Turn off Airtame"},
+
+    "st_inactive":  {"cs": "Stav: neaktivní",                       "en": "Status: inactive"},
+    "st_starting":  {"cs": "Stav: spouštím…",                       "en": "Status: starting…"},
+    "st_working":   {"cs": "Stav: pracuji…",                        "en": "Status: working…"},
+    "tip_working":  {"cs": "Airtame – pracuji…",                    "en": "Airtame – working…"},
+    "st_dongle":    {"cs": "Stav: dongle nedostupný…",              "en": "Status: dongle unreachable…"},
+    "st_stopped":   {"cs": "Stav: sdílení zastaveno (Airtame běží)","en": "Status: sharing stopped (Airtame running)"},
+    "st_off":       {"cs": "Stav: vypnuto",                         "en": "Status: off"},
+    "st_share_fmt": {"cs": "Stav: {s} ({mode}, {au})",              "en": "Status: {s} ({mode}, {au})"},
+    "st_conn_fmt":  {"cs": "Stav: připojeno, nesdílí ({au})",       "en": "Status: connected, not sharing ({au})"},
+    "live_sharing": {"cs": "SDÍLÍ",                                 "en": "SHARING"},
+    "live_reconn":  {"cs": "obnovuji spojení…",                     "en": "reconnecting…"},
+    "mode_buffer":  {"cs": "buffer {v:.1f} s",                      "en": "buffer {v:.1f} s"},
+    "mode_fast":    {"cs": "rychlá odezva",                         "en": "fast response"},
+    "au_on":        {"cs": "zvuk ON",                               "en": "audio ON"},
+    "au_off":       {"cs": "bez zvuku",                             "en": "no audio"},
+    "tip_prefix":   {"cs": "Airtame – ",                            "en": "Airtame – "},
+
+    "buf_title":    {"cs": "Airtame – zpoždění videa",              "en": "Airtame – video delay"},
+    "buf_text0":    {"cs": "Zpoždění videa: 0 s — rychlá odezva",   "en": "Video delay: 0 s — fast response"},
+    "buf_text_fmt": {"cs": "Zpoždění videa: {s:.1f} s — plynulé / sync se zvukem",
+                     "en": "Video delay: {s:.1f} s — smooth / A/V sync"},
+    "buf_hint":     {"cs": "0 = rychlá odezva · vyšší = plynulé video / sladění se zvukem na Sonos.\n"
+                           "Mění se plynule za běhu (krátké bliknutí při přestavbě).",
+                     "en": "0 = fast response · higher = smoother video / sync with Sonos audio.\n"
+                           "Changes live (brief flicker while rebuilding)."},
+
+    "notif_audio_fail": {"cs": "Zvuk nelze zapnout – modul shazuje appku. Vráceno na bez zvuku.",
+                         "en": "Audio can't be enabled – the module crashes the app. Reverted to no audio."},
+    "notif_stopped":    {"cs": "Sdílení zastaveno. Airtame zůstává připojený.",
+                         "en": "Sharing stopped. Airtame stays connected."},
+
+    "no_tray":      {"cs": "Systémový tray není dostupný.",         "en": "System tray is not available."},
+}
+
+def tr(key, **fmt):
+    d = TR.get(key, {})
+    s = d.get(LANG) or d.get("en") or key
+    return s.format(**fmt) if fmt else s
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.environ.get("RES", "1280x720")
@@ -23,7 +89,7 @@ APP_DIR = os.path.expanduser("~/.local/share/airtame-420")
 AUDIO_ON = os.path.join(APP_DIR, "resources/build/native/out/lib/airtame-modules/libaudio_capture_rtaudio.so")
 AUDIO_OFF = AUDIO_ON + ".disabled"
 def _load_local_env():
-    # volitelný lokální soubor mimo git (např. IP tvého donglu) – viz .env.local.example
+    # optional local file outside git (e.g. your dongle IP) – see .env.local.example
     p = os.path.join(HERE, ".env.local")
     if os.path.exists(p):
         for ln in open(p):
@@ -32,8 +98,8 @@ def _load_local_env():
                 k, v = ln.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip())
 _load_local_env()
-# IP donglu pro hlídač spojení (čárkou oddělené). Výchozí = USB link-local.
-# WiFi IP přidej v provoz/.env.local: AIRTAME_DONGLE_IPS=169.254.13.37,192.168.1.50
+# Dongle IPs for the link watchdog (comma-separated). Default = USB link-local.
+# Add your WiFi IP in provoz/.env.local: AIRTAME_DONGLE_IPS=169.254.13.37,192.168.1.50
 DONGLE_IPS = [ip.strip() for ip in
               os.environ.get("AIRTAME_DONGLE_IPS", "169.254.13.37").split(",") if ip.strip()]
 BUFFER_CTRL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "airtame-buffer")
@@ -55,7 +121,7 @@ def make_icon(color="#19b2a6"):
         p.drawPath(path)
     p.end(); return QIcon(pm)
 
-# ---- stavové dotazy ----
+# ---- state queries ----
 def app_alive():
     try:
         import urllib.request
@@ -70,7 +136,7 @@ def stream_established():
                              capture_output=True, text=True, timeout=5).stdout
         return ":8002" in out
     except Exception:
-        return True   # při chybě radši nehlásit problém
+        return True   # on error, don't falsely report a problem
 
 def dongle_reachable():
     for ip in DONGLE_IPS:
@@ -84,7 +150,7 @@ class Tray:
         self.mirror = None
         self.starting = False
         self.buffer = 0.0
-        self.audio = os.path.exists(AUDIO_ON)   # modul je zapnutý, pokud existuje bez .disabled
+        self.audio = os.path.exists(AUDIO_ON)   # module is enabled if it exists without .disabled
         self.sharing_intended = False
         self.bad = 0
         self.icon = make_icon()
@@ -99,23 +165,23 @@ class Tray:
 
     def _build_menu(self):
         m = self.menu
-        # Stav se ukazuje v bublině u ikony (setToolTip), ne jako řádek v menu –
-        # menu je tak kratší a na Waylandu se nic neořízne za panelem.
-        self.act_status = QAction("Stav: neaktivní"); self.act_status.setEnabled(False)
-        self.act_share = QAction("📺  Sdílet / změnit zdroj…"); self.act_share.triggered.connect(self.share)
+        # Status is shown in the icon tooltip (setToolTip), not as a menu row –
+        # keeps the menu short so nothing gets clipped behind the panel on Wayland.
+        self.act_status = QAction(tr("st_inactive")); self.act_status.setEnabled(False)
+        self.act_share = QAction(tr("menu_share")); self.act_share.triggered.connect(self.share)
         m.addAction(self.act_share)
-        self.act_delay = QAction("🎚  Zpoždění videa…")
+        self.act_delay = QAction(tr("menu_delay", v=self.buffer))
         self.act_delay.triggered.connect(self.open_buffer_dialog)
         m.addAction(self.act_delay)
-        self.act_audio = QAction("Zvuk do projektoru", checkable=True)
+        self.act_audio = QAction(tr("menu_audio"), checkable=True)
         self.act_audio.setChecked(self.audio); self.act_audio.triggered.connect(self.toggle_audio)
         m.addAction(self.act_audio); m.addSeparator()
-        self.act_stop = QAction("⏸  Zastavit sdílení (Airtame nechat běžet)")
+        self.act_stop = QAction(tr("menu_stop"))
         self.act_stop.triggered.connect(self.stop_sharing)
         m.addAction(self.act_stop)
-        # POZOR: musí být self.act_quit, ne lokální proměnná – jinak ji GC uklidí
-        # a položka z menu zmizí (to byla příčina „chybějícího" vypnutí).
-        self.act_quit = QAction("⏻  Vypnout Airtame")
+        # NOTE: must be self.act_quit, not a local variable – otherwise GC collects it
+        # and the item disappears from the menu (this caused the "missing" turn-off).
+        self.act_quit = QAction(tr("menu_quit"))
         self.act_quit.triggered.connect(self.quit)
         m.addAction(self.act_quit)
 
@@ -123,10 +189,10 @@ class Tray:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.menu.popup(self.tray.geometry().center())
 
-    # ---- sdílení ----
+    # ---- sharing ----
     def share(self):
         if self.starting: return
-        self.starting = True; self.act_status.setText("Stav: spouštím…")
+        self.starting = True; self.act_status.setText(tr("st_starting"))
         threading.Thread(target=self._share_worker, daemon=True).start()
 
     def _share_worker(self):
@@ -139,22 +205,21 @@ class Tray:
 
     def _buf_text(self, s):
         if s <= 0:
-            return "Zpoždění videa: 0 s — rychlá odezva"
-        return f"Zpoždění videa: {s:.1f} s — plynulé / sync se zvukem"
+            return tr("buf_text0")
+        return tr("buf_text_fmt", s=s)
 
     def _build_buffer_window(self):
         self.buf_win = QWidget()
-        self.buf_win.setWindowTitle("Airtame – zpoždění videa")
+        self.buf_win.setWindowTitle(tr("buf_title"))
         self.buf_win.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         lay = QVBoxLayout(self.buf_win); lay.setContentsMargins(16, 14, 16, 14)
         self.buf_label = QLabel(self._buf_text(self.buffer))
         self.buf_slider = QSlider(Qt.Orientation.Horizontal)
-        self.buf_slider.setMinimum(0); self.buf_slider.setMaximum(20)   # 0–10 s po 0,5 s
+        self.buf_slider.setMinimum(0); self.buf_slider.setMaximum(20)   # 0–10 s in 0.5 steps
         self.buf_slider.setPageStep(1)
         self.buf_slider.setTickPosition(QSlider.TickPosition.TicksBelow); self.buf_slider.setTickInterval(2)
         self.buf_slider.setValue(int(self.buffer * 2)); self.buf_slider.setMinimumWidth(320)
-        hint = QLabel("0 = rychlá odezva · vyšší = plynulé video / sladění se zvukem na Sonos.\n"
-                      "Mění se plynule za běhu (krátké bliknutí při přestavbě).")
+        hint = QLabel(tr("buf_hint"))
         hint.setStyleSheet("color: gray; font-size: 11px;")
         self.buf_timer = QTimer(); self.buf_timer.setSingleShot(True)
         self.buf_timer.timeout.connect(lambda: self.set_buffer(self.buf_slider.value() / 2))
@@ -171,12 +236,12 @@ class Tray:
 
     def _on_buf_change(self, v):
         self.buf_label.setText(self._buf_text(v / 2))
-        self.buf_timer.start(400)   # použít až 400 ms po posledním pohnutí
+        self.buf_timer.start(400)   # apply 400 ms after the last move
 
     def set_buffer(self, sec):
         self.buffer = sec
         self._write_ctrl(sec)
-        # změna za běhu přes SIGUSR1 (bez restartu procesu → bez znovuptaní portálu)
+        # live change via SIGUSR1 (no process restart → no portal re-prompt)
         if self.mirror and self.mirror.poll() is None:
             try: os.kill(self.mirror.pid, signal.SIGUSR1)
             except Exception: pass
@@ -201,7 +266,7 @@ class Tray:
         self.mirror = None
         sh(["pkill", "-f", "zrcadlit-plochu.py"])
 
-    # ---- zvuk ----
+    # ---- audio ----
     def toggle_audio(self):
         want = self.act_audio.isChecked()
         threading.Thread(target=self._audio_worker, args=(want,), daemon=True).start()
@@ -211,11 +276,11 @@ class Tray:
         self.starting = True
         try:
             self._set_audio_module(want)
-            # restart Airtame, aby se změna projevila (mirror necháme)
+            # restart Airtame so the change takes effect (keep the mirror)
             sh(["pkill", "-f", "airtame-420/airtame-application"]); time.sleep(1)
             sh(["bash", os.path.join(HERE, "backend-start.sh")], timeout=90)
             if want:
-                # pojistka: jestli audio modul shodil appku, vrať se k "bez zvuku"
+                # guard: if the audio module crashed the app, fall back to "no audio"
                 time.sleep(5)
                 if not app_alive():
                     self._set_audio_module(False)
@@ -223,11 +288,10 @@ class Tray:
                     sh(["bash", os.path.join(HERE, "backend-start.sh")], timeout=90)
                     self.audio = False
                     self.act_audio.setChecked(False)
-                    self.tray.showMessage("Airtame", "Zvuk nelze zapnout – modul shazuje appku. Vráceno na bez zvuku.",
-                                          self.icon, 6000)
+                    self.tray.showMessage("Airtame", tr("notif_audio_fail"), self.icon, 6000)
                     return
             self.audio = want
-            # po restartu appky obnov sdílení (reconnect + mirror stále běží)
+            # after the app restart, resume sharing (reconnect + mirror still running)
             if self.sharing_intended:
                 self._start_mirror()
         finally:
@@ -242,23 +306,23 @@ class Tray:
         except Exception:
             pass
 
-    # ---- hlídač zombie streamu ----
+    # ---- zombie-stream watchdog ----
     def watchdog(self):
         if self.starting or not self.sharing_intended: return
         if stream_established():
             self.bad = 0; return
         self.bad += 1
-        if self.bad < 2: return          # hystereze: 2× po sobě (~10 s)
+        if self.bad < 2: return          # hysteresis: 2 in a row (~10 s)
         self.bad = 0
         if not dongle_reachable():
-            self.act_status.setText("Stav: dongle nedostupný…"); return
+            self.act_status.setText(tr("st_dongle")); return
         threading.Thread(target=self._reconnect_worker, daemon=True).start()
 
     def _reconnect_worker(self):
         if self.starting: return
         self.starting = True
         try:
-            # restart Airtame + reconnect (mirror běží dál, znovu se nasdílí :22)
+            # restart Airtame + reconnect (mirror keeps running, re-share :22)
             sh(["pkill", "-f", "airtame-420/airtame-application"]); time.sleep(1)
             sh(["bash", os.path.join(HERE, "backend-start.sh")], timeout=90)
             if self.mirror is None or self.mirror.poll() is not None:
@@ -266,21 +330,20 @@ class Tray:
         finally:
             self.starting = False
 
-    # ---- stop / konec ----
+    # ---- stop / quit ----
     def stop_sharing(self):
-        # jen zastavit zrcadlení; Airtame zůstane připojený (lze rychle zase Sdílet)
+        # only stop mirroring; Airtame stays connected (quick to Share again)
         self.sharing_intended = False
         self._kill_mirror()
-        self.act_status.setText("Stav: sdílení zastaveno (Airtame běží)")
-        self.tray.showMessage("Airtame", "Sdílení zastaveno. Airtame zůstává připojený.",
-                              self.icon, 4000)
+        self.act_status.setText(tr("st_stopped"))
+        self.tray.showMessage("Airtame", tr("notif_stopped"), self.icon, 4000)
 
     def stop_all(self):
-        # vypnout celý řetězec: zrcadlení + Airtame appka + Xvfb
+        # turn off the whole chain: mirror + Airtame app + Xvfb
         self.sharing_intended = False
         self._kill_mirror()
         sh(["bash", os.path.join(HERE, "stop.sh")], timeout=30)
-        self.act_status.setText("Stav: vypnuto")
+        self.act_status.setText(tr("st_off"))
 
     def quit(self):
         self.stop_all()
@@ -288,31 +351,31 @@ class Tray:
         self.tray.hide()
         self.app.quit()
 
-    # ---- stav ----
+    # ---- status ----
     def refresh(self):
         self.act_share.setEnabled(not self.starting)
-        self.act_delay.setText(f"🎚  Zpoždění videa… ({self.buffer:.1f} s)")
+        self.act_delay.setText(tr("menu_delay", v=self.buffer))
         if self.starting:
-            self.act_status.setText("Stav: pracuji…"); self.tray.setToolTip("Airtame – pracuji…"); return
+            self.act_status.setText(tr("st_working")); self.tray.setToolTip(tr("tip_working")); return
         airtame = subprocess.run(["pgrep", "-f", "airtame-420/airtame-application"],
                                  capture_output=True).returncode == 0
         mirroring = self.mirror is not None and self.mirror.poll() is None
-        mode = f"buffer {self.buffer:.1f} s" if self.buffer else "rychlá odezva"
-        au = "zvuk ON" if self.audio else "bez zvuku"
+        mode = tr("mode_buffer", v=self.buffer) if self.buffer else tr("mode_fast")
+        au = tr("au_on") if self.audio else tr("au_off")
         if mirroring and self.sharing_intended:
             live = stream_established()
-            s = f"Stav: {'SDÍLÍ' if live else 'obnovuji spojení…'} ({mode}, {au})"
+            s = tr("st_share_fmt", s=(tr("live_sharing") if live else tr("live_reconn")), mode=mode, au=au)
         elif airtame:
-            s = f"Stav: připojeno, nesdílí ({au})"
+            s = tr("st_conn_fmt", au=au)
         else:
-            s = "Stav: neaktivní"
-        self.act_status.setText(s); self.tray.setToolTip("Airtame – " + s)
+            s = tr("st_inactive")
+        self.act_status.setText(s); self.tray.setToolTip(tr("tip_prefix") + s)
 
 def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = QApplication(sys.argv); app.setQuitOnLastWindowClosed(False)
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        print("Systémový tray není dostupný."); sys.exit(1)
+        print(tr("no_tray")); sys.exit(1)
     Tray(app); sys.exit(app.exec())
 
 if __name__ == "__main__":
