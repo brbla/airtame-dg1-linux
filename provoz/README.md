@@ -5,7 +5,7 @@ Teorie viz `../AIRTAME-NAVOD.md` (sekce 4 a 4a).
 
 ## Rychlý start
 ```bash
-./instalace.sh          # JEN POPRVÉ: rozbalí Airtame 4.2.0 + vypne audio modul
+./instalace.sh          # POPRVÉ (a kdykoli něco chybí): doinstaluje, co chybí, stáhne a rozbalí Airtame 4.2.0
 ./airtame-projektor.sh  # pokaždé: vše naráz; v dialogu vyber MONITOR nebo OKNO
 # ...stream běží; ukončení: Ctrl+C  (nebo z jiného terminálu: ./stop.sh)
 ```
@@ -39,7 +39,9 @@ sám restartuje Airtame a znovu připojí.
 - `zjisti-zarizeni.py` — **detekce donglu přes USB** (model, firmware, IP, MAC, WiFi);
   `--zapis-env` uloží IP donglu do `.env.local` pro hlídač v trayi.
 - `.env.local.example` — vzor lokální konfigurace (zkopíruj na `.env.local`, mimo git).
-- `instalace.sh` — jednorázová příprava appky do `~/.local/share/airtame-420`.
+- `instalace.sh` — instalace: zjistí, co chybí, jednou se zeptá, stáhne Airtame 4.2.0 z airtame.com
+  (ověří SHA-256), rozbalí ho do `~/.local/share/airtame-420`, doinstaluje balíčky a ověří výsledek.
+- `kontrola.py` — co chybí a jaký balíček to opraví (používá ho instalace, tray i spouštěče).
 - `airtame-tray.py` — **tray ikona** (ovládání, hlídač streamu, přepínač zvuku/režimu).
 - `airtame-projektor.sh` / `-xephyr.sh` — spouštěče z terminálu (headless / viditelný).
 - `backend-start.sh` — idempotentně nahodí Xvfb+kurzor+Airtame+connect (volá tray/launcher).

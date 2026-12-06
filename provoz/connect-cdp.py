@@ -115,17 +115,25 @@ def main():
     except Exception: pass
     import json as _json
     mid = 2
+    found = False
     while time.time() < end:
         try:
             st = _json.loads(ws.ev(JS_STATE, mid=mid)); mid += 1
             if st.get("sharing"):
                 print("Už se sdílí – nic nedělám."); return
             if st.get("hasShare"):
+                found = True
                 break
             print("čekám na zařízení… tlačítka:", st.get("btns"))
         except Exception as e:
             print("…", e)
         time.sleep(1.2)
+    if not found:
+        # exit 3 = the app runs but sees no dongle (backend-start.sh / the tray report it)
+        print("Dongle nenalezen: je zapnutý a ve stejné síti jako počítač?"
+              if os.environ.get("LANG", "").startswith("cs") else
+              "Dongle not found: is it on and on the same network as this computer?")
+        sys.exit(3)
     if DRY:
         print("DRY: neklikám."); return
     res = ws.ev(js_click(DEVICE), mid=mid)

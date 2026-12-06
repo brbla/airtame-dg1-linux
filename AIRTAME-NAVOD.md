@@ -134,7 +134,7 @@ https://downloads.airtame.com/app/latest/linux/Airtame-<verze>.deb
 Dostupné mj.: 4.0.0, 4.1.0, **4.2.0**, 4.5.0, 4.8.0, 4.10.0, 4.14.0, 3.5.0.
 (Od ~4.5+ přibývá WebRTC/conferencing — pro gen1 ber ≤ 4.2.0.)
 
-Záloha balíku v repu: **`app/Airtame-4.2.0.deb`**.
+Instalační skript `provoz/instalace.sh` ho stáhne sám do **`app/Airtame-4.2.0.deb`** (mimo git) a ověří SHA-256.
 
 Spuštění bez instalace (rozbalit `.deb` a spustit binárku):
 ```bash

@@ -15,7 +15,11 @@ RES="${RES:-1280x720}"
 W="${RES%x*}"; H="${RES#*x}"
 MIRROR="$HERE/zrcadlit-plochu.py"
 
-[ -x "$APP/airtame-application" ] || { echo "Airtame 4.2.0 chybí – spusť nejdřív: $HERE/instalace.sh"; exit 1; }
+# Missing parts: what and which package (kontrola.py), then the installer does the rest
+if ! python3 -I "$HERE/kontrola.py" --quiet; then
+  python3 -I "$HERE/kontrola.py"; echo; echo "→ $HERE/instalace.sh"; exit 1
+fi
+command -v Xephyr >/dev/null || { echo "Chybí Xephyr: sudo pacman -S --needed xorg-server-xephyr"; exit 1; }
 
 cleanup() {
   echo; echo "Ukončuji..."

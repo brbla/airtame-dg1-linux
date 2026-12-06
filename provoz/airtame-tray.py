@@ -13,11 +13,23 @@ Features / Funkce:
   • Stream watchdog          – auto-reconnect when the dongle link drops (zombie)
   • Stop sharing / Turn off
 """
-import os, sys, signal, subprocess, threading, time, locale
-from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QSlider, QWidget,
-                             QVBoxLayout, QLabel, QWidgetAction)
-from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPainterPath, QAction
-from PyQt6.QtCore import Qt, QTimer, QPointF
+import os, sys, signal, subprocess, threading, time, locale, shutil
+try:
+    from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QSlider, QWidget,
+                                 QVBoxLayout, QLabel, QWidgetAction)
+    from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPainterPath, QAction
+    from PyQt6.QtCore import Qt, QTimer, QPointF
+except ImportError:
+    # started from the menu there is no terminal: say it in a desktop notification
+    cs = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "").startswith("cs")
+    msg = ("Chybí PyQt6 (balíček python-pyqt6). Spusť provoz/instalace.sh." if cs else
+           "PyQt6 is missing (package python-pyqt6). Run provoz/instalace.sh.")
+    print(msg, file=sys.stderr)
+    try:
+        subprocess.run(["notify-send", "-a", "Airtame", "Airtame", msg], timeout=5)
+    except Exception:
+        pass
+    sys.exit(1)
 
 # ---- localization / lokalizace ----
 def _detect_lang():
@@ -75,6 +87,15 @@ TR = {
                          "en": "Sharing stopped. Airtame stays connected."},
 
     "no_tray":      {"cs": "Systémový tray není dostupný.",         "en": "System tray is not available."},
+
+    "menu_fix":     {"cs": "⚠  Chybí: {what} – opravit…",          "en": "⚠  Missing: {what} – fix…"},
+    "notif_missing":{"cs": "Chybí: {what}. Klikni v nabídce na „opravit“ (spustí instalaci).",
+                     "en": "Missing: {what}. Click “fix” in the menu (runs the installer)."},
+    "notif_backend":{"cs": "Airtame se nespustil: {msg}",           "en": "Airtame did not start: {msg}"},
+    "notif_mirror": {"cs": "Zrcadlení obrazovky se nespustilo: {msg}",
+                     "en": "Screen mirroring did not start: {msg}"},
+    "notif_noterm": {"cs": "Nenašel jsem terminál. Spusť sám: {cmd}",
+                     "en": "No terminal found. Run it yourself: {cmd}"},
 }
 
 def tr(key, **fmt):
@@ -103,6 +124,26 @@ _load_local_env()
 DONGLE_IPS = [ip.strip() for ip in
               os.environ.get("AIRTAME_DONGLE_IPS", "169.254.13.37").split(",") if ip.strip()]
 BUFFER_CTRL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "airtame-buffer")
+
+MIRROR_LOG = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "airtame-zrcadleni.log")
+INSTALLER = os.path.join(HERE, "instalace.sh")
+sys.path.insert(0, HERE)
+import kontrola  # noqa: E402  (what is missing + which package fixes it)
+
+def last_line(text):
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else "?"
+
+def open_in_terminal(cmd):
+    """Run cmd in a terminal window that stays open at the end. False = no terminal."""
+    inner = f"{cmd}; echo; read -rp '{'Enter = zavřít' if LANG == 'cs' else 'Enter = close'} ' _"
+    for term, args in (("konsole", ["-e"]), ("gnome-terminal", ["--"]), ("kgx", ["--"]),
+                       ("kitty", []), ("alacritty", ["-e"]), ("foot", []), ("wezterm", ["start", "--"]),
+                       ("xfce4-terminal", ["-x"]), ("xterm", ["-e"])):
+        if shutil.which(term):
+            subprocess.Popen([term, *args, "bash", "-c", inner], start_new_session=True)
+            return True
+    return False
 
 def sh(args, timeout=20):
     return subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
@@ -153,6 +194,8 @@ class Tray:
         self.audio = os.path.exists(AUDIO_ON)   # module is enabled if it exists without .disabled
         self.sharing_intended = False
         self.bad = 0
+        self.problems = []          # kontrola.Missing that stop streaming
+        self.pending_msg = None     # notification from a worker thread, shown by refresh()
         self.icon = make_icon()
         self.tray = QSystemTrayIcon(self.icon)
         self._build_buffer_window()
@@ -161,13 +204,37 @@ class Tray:
         self.tray.show()
         self.t1 = QTimer(); self.t1.timeout.connect(self.refresh); self.t1.start(1500)
         self.t2 = QTimer(); self.t2.timeout.connect(self.watchdog); self.t2.start(5000)
+        threading.Thread(target=self._check_worker, daemon=True).start()
         self.refresh()
+
+    # ---- what is missing ----
+    def _check_worker(self, notify=True):
+        try:
+            self.problems = [m for m in kontrola.check() if m.required]
+        except Exception:
+            self.problems = []
+        if self.problems and notify:
+            self.pending_msg = tr("notif_missing", what=self._problem_text())
+
+    def _problem_text(self):
+        return "; ".join(m.what for m in self.problems)
+
+    def fix(self):
+        if not open_in_terminal(f"bash {INSTALLER!r}"):
+            self.tray.showMessage("Airtame", tr("notif_noterm", cmd=INSTALLER), self.icon, 10000)
+            return
+        # check again once the installer had time to finish
+        QTimer.singleShot(60000, lambda: threading.Thread(
+            target=self._check_worker, args=(False,), daemon=True).start())
 
     def _build_menu(self):
         m = self.menu
         # Status is shown in the icon tooltip (setToolTip), not as a menu row –
         # keeps the menu short so nothing gets clipped behind the panel on Wayland.
         self.act_status = QAction(tr("st_inactive")); self.act_status.setEnabled(False)
+        self.act_fix = QAction(""); self.act_fix.triggered.connect(self.fix)
+        self.act_fix.setVisible(False)
+        m.addAction(self.act_fix)
         self.act_share = QAction(tr("menu_share")); self.act_share.triggered.connect(self.share)
         m.addAction(self.act_share)
         self.act_delay = QAction(tr("menu_delay", v=self.buffer))
@@ -192,14 +259,29 @@ class Tray:
     # ---- sharing ----
     def share(self):
         if self.starting: return
+        if self.problems:
+            self.tray.showMessage("Airtame", tr("notif_missing", what=self._problem_text()), self.icon, 10000)
+            self._check_worker(notify=False)     # maybe fixed meanwhile: next click will tell
+            return
         self.starting = True; self.act_status.setText(tr("st_starting"))
         threading.Thread(target=self._share_worker, daemon=True).start()
 
     def _share_worker(self):
         try:
-            sh(["bash", os.path.join(HERE, "backend-start.sh")], timeout=90)
+            r = subprocess.run(["bash", os.path.join(HERE, "backend-start.sh")],
+                               capture_output=True, text=True, timeout=90)
+            if r.returncode != 0:
+                self.pending_msg = tr("notif_backend", msg=last_line(r.stdout + r.stderr))
+                return
             self._start_mirror()
             self.sharing_intended = True; self.bad = 0
+            time.sleep(6)   # the portal dialog is up by now, or the mirror failed
+            if self.mirror is not None and self.mirror.poll() not in (None, 0):
+                try:
+                    self.pending_msg = tr("notif_mirror", msg=last_line(open(MIRROR_LOG).read()))
+                except OSError:
+                    self.pending_msg = tr("notif_mirror", msg="?")
+                self.sharing_intended = False
         finally:
             self.starting = False
 
@@ -256,7 +338,10 @@ class Tray:
         self._write_ctrl(self.buffer)
         env = {**os.environ, "TARGET_DISPLAY": ":22", "OUT_W": W, "OUT_H": H,
                "BUFFER": str(self.buffer), "BUFFER_CTRL": BUFFER_CTRL}
-        self.mirror = subprocess.Popen(["python3", "-I", os.path.join(HERE, "zrcadlit-plochu.py")], env=env)
+        log = open(MIRROR_LOG, "w")
+        self.mirror = subprocess.Popen(["python3", "-I", os.path.join(HERE, "zrcadlit-plochu.py")], env=env,
+                                       stdout=log, stderr=subprocess.STDOUT)
+        log.close()
 
     def _kill_mirror(self):
         if self.mirror and self.mirror.poll() is None:
@@ -353,6 +438,12 @@ class Tray:
 
     # ---- status ----
     def refresh(self):
+        if self.pending_msg:
+            msg, self.pending_msg = self.pending_msg, None
+            self.tray.showMessage("Airtame", msg, self.icon, 10000)
+        self.act_fix.setVisible(bool(self.problems))
+        if self.problems:
+            self.act_fix.setText(tr("menu_fix", what=self._problem_text()))
         self.act_share.setEnabled(not self.starting)
         self.act_delay.setText(tr("menu_delay", v=self.buffer))
         if self.starting:

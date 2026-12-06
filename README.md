@@ -16,7 +16,8 @@ only talks to the device over its existing interfaces. Use at your own risk.
 - **`AIRTAME-NAVOD.md`** — the full how‑to (Czech): root access, Wi‑Fi, the streaming
   pipeline, audio sync.
 - **`screenshoty/`** — UI screenshots.
-- **`app/`** — note on obtaining the Airtame **4.2.0** desktop app (not included; proprietary).
+- **`app/`** — note on the Airtame **4.2.0** desktop app (not included; proprietary — the installer
+  downloads it from airtame.com).
 
 ## The short version
 
@@ -34,8 +35,10 @@ protocol). On Wayland the app captures a black frame (it grabs X11), so we run a
    ```
    It probes the dongle over its USB serial console and prints model, firmware, IP, MAC
    and the configured Wi‑Fi — and writes your dongle IP into `provoz/.env.local`.
-2. **Get the app.** Obtain the Airtame 4.2.0 `.deb` (see [app/README.md](app/README.md)),
-   then run `provoz/instalace.sh` once.
+2. **Install.** Run `provoz/instalace.sh`. It checks what is missing (packages, the Airtame
+   4.2.0 app, access to the USB serial port), says what it will do and asks once. Then it
+   downloads Airtame 4.2.0 from airtame.com (verified by its SHA-256), unpacks it, installs
+   the missing packages with `pacman` and checks the result. Safe to run again.
 3. **Stream.** Launch the tray app:
    ```bash
    python3 provoz/airtame-tray.py
@@ -48,9 +51,17 @@ See `provoz/README.md` for the full command reference.
 
 ## Requirements
 
-Linux with PipeWire + `xdg-desktop-portal` (tested on CachyOS/KDE Wayland), `Xvfb`,
-`xdotool`, `python3` with PyQt6 and GStreamer (gst Python bindings). For audio to an
-AirPlay speaker (Sonos etc.), PipeWire's RAOP support.
+Linux with PipeWire + `xdg-desktop-portal` (tested on CachyOS/KDE Wayland). On Arch/CachyOS
+`provoz/instalace.sh` installs the rest:
+
+```sh
+sudo pacman -S --needed python-pyqt6 python-gobject gst-plugin-pipewire gst-plugins-base \
+    xorg-server-xvfb xdotool
+```
+
+`python3 provoz/kontrola.py` lists anything that is missing and the package that fixes it.
+The tray app checks the same on start and offers a fix in its menu. For audio to an AirPlay
+speaker (Sonos etc.), see [OutSound](https://github.com/brbla/outsound).
 
 ## Notes & safety
 

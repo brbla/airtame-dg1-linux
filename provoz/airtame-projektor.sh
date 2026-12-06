@@ -20,9 +20,10 @@ RES="${RES:-1280x720}"
 W="${RES%x*}"; H="${RES#*x}"
 DEVICE="${DEVICE:-}"
 
-[ -x "$APP/airtame-application" ] || { echo "Airtame 4.2.0 chybí – spusť nejdřív: $HERE/instalace.sh"; exit 1; }
-command -v Xvfb >/dev/null || { echo "Chybí Xvfb (balík xorg-server-xvfb)."; exit 1; }
-command -v xdotool >/dev/null || echo "Pozn.: xdotool chybí – auto-Connect přes CDP by měl stačit."
+# Missing parts: what and which package (kontrola.py), then the installer does the rest
+if ! python3 -I "$HERE/kontrola.py" --quiet; then
+  python3 -I "$HERE/kontrola.py"; echo; echo "→ $HERE/instalace.sh"; exit 1
+fi
 
 cleanup() {
   echo; echo "Ukončuji..."
